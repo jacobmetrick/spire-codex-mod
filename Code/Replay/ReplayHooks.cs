@@ -1135,7 +1135,12 @@ internal static class ReplayHooks
                 .Set("tgt_cid", CreatureSlots.Maybe(__2))
                 .SetFlag("removal_prevented", __3 == true)
                 .Set("cause", _doomed.Contains(__2) ? "doom"
-                    : RunWon && Reflect.GetMember(__2, "IsPlayer") is true ? "run_won" : null)
+                    : Reflect.GetMember(__2, "IsPlayer") is not true ? null
+                    : RunWon ? "run_won"
+                    // RunManager.AbandonInternal sets IsAbandoned, then kills every player
+                    // (GuaranteeKillAllPlayers), on the host and on every client.
+                    : _runManagerProp != null && Reflect.GetMember(Reflect.Read(_runManagerProp), "IsAbandoned") is true
+                        ? "run_abandoned" : null)
                 .Set("killed_by", KilledBy.TryGetValue(__2, out var by) ? by : null)
                 .WhoCreature("tgt", __2)
                 .Emit();

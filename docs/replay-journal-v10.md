@@ -84,6 +84,10 @@ the 0 left after the kills. Before this, whether `end.hp` read 0 depended on whe
 poll landed before or after the kills. With three players it read 0 for everyone, and in solo
 it usually read the real hp.
 
+Abandoning does the same (`RunManager.AbandonInternal` sets `IsAbandoned`, then kills every
+player), on the host and on every client. Those `death` rows carry `cause: "run_abandoned"`.
+Single-player and co-op.
+
 ## Rows that now carry `mine` + `player_slot`
 
 | Row | Player |
