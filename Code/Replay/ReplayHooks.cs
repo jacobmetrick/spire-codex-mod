@@ -87,6 +87,7 @@ internal static class ReplayHooks
         _eventDecision = 0;
         _eventPageIndex = -1;
         _eventId = null;
+        _peerEventChoice.Clear();
         ResetAttacks();
         _pendingDeckKind = null;
         _treasureOfferIds = null;
@@ -794,6 +795,7 @@ internal static class ReplayHooks
     {
         try
         {
+            _peerEventChoice.Clear();
             var state = Reflect.GetMember(__instance, "State");
             var room = Reflect.GetMember(state, "CurrentRoom");
             var resuming = room != null && ReferenceEquals(room, _resumeFrom);
@@ -2662,7 +2664,7 @@ internal static class ReplayHooks
         try
         {
             ReplayRecorder.Line("remove")
-                ?.Set("decision_id", Dec(CardOwner(__1)) > 0 ? _decision : (int?)null)
+                ?.Set("decision_id", Dec(CardOwner(__1)) > 0 ? _decision : PeerEventDec(CardOwner(__1)))
                 .Set("option_index", SelectIndexOf(__1))
                 .Set("c", CardInstances.Of(__1))
                 .Set("id", Ids.Bare(Reflect.GetString(__1, "Id")))
@@ -2788,7 +2790,8 @@ internal static class ReplayHooks
                         : source == "granted" || source == "shop" ? (int?)null
                         : _decisionType == "deck_select_remove"
                           || _decisionType == EnchantSelectType ? (int?)null
-                        : Dec(cardOwner) > 0 ? _decision : (int?)null)
+                        : Dec(cardOwner) > 0 ? _decision
+                        : source == "event" ? PeerEventDec(cardOwner) : null)
                 .Set("source", source)
                 .Set("c", CardInstances.Of(__2))
                 .Set("id", acquiredId)
@@ -2847,7 +2850,7 @@ internal static class ReplayHooks
             var offered = _decisionType == UpgradeSelectType;
             ReplayRecorder.Line("upgrade")
                 ?.Set("decision_id", Dec(CardOwner(__0)) > 0 && (offered || _decisionType is "event" or "rest")
-                    ? _decision : (int?)null)
+                    ? _decision : PeerEventDec(CardOwner(__0)))
                 .Set("option_index", offered ? SelectIndexOf(__0) : null)
                 .Set("c", CardInstances.Of(__0))
                 .Set("id", Ids.Bare(Reflect.GetString(__0, "Id")))
@@ -2875,7 +2878,8 @@ internal static class ReplayHooks
             if (!LiveCards.Record(__0)) return;
             ReplayRecorder.MarkDeckChanged();
             ReplayRecorder.Line("downgrade")
-                ?.Set("decision_id", _decisionType == "event" && Dec(CardOwner(__0)) > 0 ? _decision : (int?)null)
+                ?.Set("decision_id", _decisionType == "event" && Dec(CardOwner(__0)) > 0 ? _decision
+                    : PeerEventDec(CardOwner(__0)))
                 .Set("c", CardInstances.Of(__0))
                 .Set("id", Ids.Bare(Reflect.GetString(__0, "Id")))
                 .Set("from_up", before)
@@ -2964,7 +2968,7 @@ internal static class ReplayHooks
             var offered = _decisionType == TransformSelectType;
             ReplayRecorder.Line("transform")
                 ?.Set("decision_id", Dec(CardOwner(__instance)) > 0 && (offered || _decisionType is "event" or "rest")
-                    ? _decision : (int?)null)
+                    ? _decision : PeerEventDec(CardOwner(__instance)))
                 .Set("option_index", offered ? SelectIndexOf(from) : null)
                 .Set("from_c", from == null ? (int?)null : CardInstances.Of(from))
                 .Set("from_id", Ids.Bare(Reflect.GetString(from, "Id")))
@@ -2985,7 +2989,7 @@ internal static class ReplayHooks
                 || _decisionType == TreasureType && _treasureOfferIds?.Contains(Ids.Bare(Reflect.GetString(__0, "Id")) ?? "") == true;
             ReplayRecorder.Line("relic")
                 ?.Set("decision_id",
-                      !fromShelf && grantable && Dec(__1) > 0 ? _decision : (int?)null)
+                      fromShelf ? null : grantable && Dec(__1) > 0 ? _decision : PeerEventDec(__1))
                 .Set("id", Ids.Bare(Reflect.GetString(__0, "Id")))
                 .Who(__1)
                 .Emit();
@@ -3006,8 +3010,9 @@ internal static class ReplayHooks
             if (Reflect.GetMember(__0, "HasBeenRemovedFromState") is not true) return;
             ReplayRecorder.Line("relic_lost")
                 ?.Set("decision_id",
-                      !replacing && _decisionType == "event" && Dec(Reflect.GetMember(__0, "Owner")) > 0
-                          ? _decision : (int?)null)
+                      replacing ? null
+                      : _decisionType == "event" && Dec(Reflect.GetMember(__0, "Owner")) > 0 ? _decision
+                      : PeerEventDec(Reflect.GetMember(__0, "Owner")))
                 .Set("id", Ids.Bare(Reflect.GetString(__0, "Id")))
                 .Set("reason", replacing ? "replaced" : "removed")
                 .Who(Reflect.GetMember(__0, "Owner"), legacy: true)
@@ -3208,7 +3213,7 @@ internal static class ReplayHooks
             line.Set("id", Ids.Bare(Reflect.GetString(__instance, "Id")))
                 .Set("n", n)
                 .Set("decision_id", _decisionType is "event" or "rest" && Dec(owner) > 0
-                                        ? _decision : (int?)null)
+                                        ? _decision : PeerEventDec(owner))
                 .Who(owner, legacy: true)
                 .Emit();
         }
@@ -3400,6 +3405,15 @@ internal static class ReplayHooks
 
     private static readonly ConditionalWeakTable<object, PeerEvent> PeerEvents = new();
 
+    // v10: the event decision a teammate last chose, kept until they leave the room, so the
+    // card, relic or upgrade that choice grants them links to it as the local player's do.
+    private static readonly Dictionary<object, int> _peerEventChoice = new(ReferenceEqualityComparer.Instance);
+
+    // The teammate's chosen event decision for a row of `player`, or null (the local player, no
+    // choice, or single-player). Rows use it only when no decision of their own matched.
+    private static int? PeerEventDec(object? player)
+        => player != null && IsPeer(player) && _peerEventChoice.TryGetValue(player, out var d) ? d : null;
+
     private static bool IsPeer(object? player)
         => LocalPlayer.IsCoop && player != null && !LocalPlayer.IsLocalPlayer(player);
 
@@ -3410,6 +3424,7 @@ internal static class ReplayHooks
             if (IsPeer(__0))
             {
                 PeerEvents.AddOrUpdate(__0, new PeerEvent());
+                _peerEventChoice.Remove(__0);
                 return;
             }
             _eventPageIndex = -1;
@@ -3521,6 +3536,7 @@ internal static class ReplayHooks
                     .Set("label", label)
                     .Who(__0)
                     .Emit();
+                if (peerDecision > 0) _peerEventChoice[__0] = peerDecision;
                 return;
             }
 

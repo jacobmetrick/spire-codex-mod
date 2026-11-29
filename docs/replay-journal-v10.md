@@ -128,6 +128,11 @@ open decision (a teammate's smith upgrade linked to your rest decision). From v1
 only to a decision of the same player or to a shared one (map, treasure); otherwise
 `decision_id` is absent. Single-player journals are unaffected.
 
+A teammate's event choice is kept apart from the local decision state, so what it grants them
+(the event's `acquire`, `relic`, `upgrade`, `remove`...) links to their own event decision: the
+one their last `outcome` in that room named. That holds until they leave the room, and only when
+no other decision of theirs matched the row.
+
 ## The teammate's events and Crystal Sphere
 
 v9 dropped every event and Crystal Sphere row whose owner was not the local player. v10 writes
