@@ -220,6 +220,61 @@ The teammate's own merchant inventory (`MerchantSynchronizer.GetInventoryFor`), 
 this client is at the merchant, whenever that inventory changes, so `slot` on the teammate's
 `buy` rows indexes into it. Like `shop`, it does not list `entry_id`s.
 
+## Action stream (new rows)
+
+The game's own replay events, for the whole run and every player, so a co-op run can be
+replayed from one player's journal. The game records these in `CombatReplayWriter`
+(`replays/latest.mcr`, latest combat only); in `NetGameType.Replay` it feeds them back through
+`ActionQueueSet.EnqueueWithoutSynchronizing`, `ActionQueueSynchronizer.GetHookActionForId`,
+`ActionQueueSet.ResumeActionWithoutSynchronizing` and `PlayerChoiceSynchronizer.ReceiveReplayChoice`.
+The journal writes the same events from the same writer methods (`RecordGameAction`,
+`RecordActionResume`, `RecordPlayerChoice`, `RecordChecksum`, `RecordInitialState`), before the
+writer's in-combat filter, so out-of-combat actions (map votes, relic picks, next-act votes,
+potions) are included. Rows appear in the order the game raised them: an action when it is
+**enqueued**, which is before the `play`, `potion_used`... rows its execution writes.
+Co-op only, like the rest of v10.
+
+Values keep the game's field names in snake_case (`targetId` -> `target_id`) and the game's
+values: ids are the game's ids, enums are their names, a `ModelId` is `"CATEGORY.ENTRY"`
+(`ModelId.Deserialize`). Two conversions:
+
+- **Players are slots.** Every player id (`ulong`) is written as that player's `player_slot`
+  under a `_slot` key (`targetPlayerId` -> `target_player_slot`, `playerId` -> `player_slot`,
+  `mutableCardOwner` -> `mutable_card_owner_slot`), and left out when unknown. No net id is
+  written.
+- **Cards carry the journal's handle too.** A `NetCombatCard` is
+  `{ combat_card_index, c, id }`: the game's `CombatCardIndex`, plus the journal card handle
+  `c` (as on `play`/`draw`) and the bare card id when the card is known. A `NetDeckCard` is
+  `{ deck_index }`. A `CardModel` is `{ model_id, c }`, `c` only for a mutable card.
+
+| Row | Fields |
+| --- | --- |
+| `action` | `action_id` (`GameAction.Id`), `action_type` (`GameActionType`), `mine`/`player_slot` (the owner), `net_action` (the `INetAction` type, e.g. `NetPlayCardAction`, `NetUsePotionAction`, `NetEndPlayerTurnAction`, `NetVoteForMapCoordAction`, `NetPickRelicAction`), `args` (that struct's fields). For readers: `c` and `id` (the card of a `NetPlayCardAction`), and `target_cid` or `target_mine`/`target_player_slot` (the creature `args.target_id` names). An action the game cannot record (`RecordableToReplay` false) has `recordable: false` and no `args`. |
+| `hook_action` | `action_id`, `hook_id` (`GenericHookGameAction.HookId`), `action_type`, `mine`/`player_slot` (the hook's owner). The action is not serialized: every client computes it (`HookActionEnqueuedMessage`). |
+| `action_resume` | `action_id`: the action resumed after a player choice. |
+| `choice` | `choice_id`, `mine`/`player_slot` (the choosing player), `choice_type` (`PlayerChoiceType`), `result` (the `NetPlayerChoiceResult`: `type`, `canonical_cards`, `combat_cards`, `deck_cards`, `mutable_cards`, `mutable_card_owner_slot`, `indexes`, `player_slot`). Every player's choices, the local player's included; `pick` rows stay as they were for readers. |
+| `checksum` | `checksum_id`, `checksum` (`NetChecksumData`) and `context`: the game's state checksums, so a replayer can tell where it diverged. |
+| `replay_ids` | at every room entry (`RecordInitialState`): `next_action_id`, `next_hook_id`, `next_checksum_id`, `choice_ids` (per player, `PlayerChoiceSynchronizer.ChoiceIds`) and `reward_ids` (`RewardsSetSynchronizer.GetNextRewardIds`): the counters to fast-forward to before feeding the rows that follow. |
+
+`args` per `net_action`, from v0.114:
+
+| `net_action` | `args` |
+| --- | --- |
+| `NetPlayCardAction` | `card`, `model_id`, `target_id` |
+| `NetUsePotionAction` | `potion_index`, `target_id`, `target_player_slot`, `enqueued_in_combat` |
+| `NetDiscardPotionGameAction` | `potion_slot_index`, `was_enqueued_in_combat` |
+| `NetEndPlayerTurnAction`, `NetUndoEndPlayerTurnAction` | `turn_number` |
+| `NetReadyToBeginEnemyTurnAction` | none |
+| `NetVoteForMapCoordAction` | `source` (`act_index`, `coord`), `destination` (`map_generation_count`, `coord`) |
+| `NetMoveToMapCoordAction` | `destination` (`col`, `row`) |
+| `NetPickRelicAction` | `relic_index`, `round_index` |
+| `NetVoteToMoveToNextActAction` | `current_act_index` |
+| `NetConsoleCmdGameAction` | `cmd`, `in_combat` |
+
+Out of combat, the teammate's reward, shop, event and rest decisions stay as `peer_msg` rows
+(they are messages, not queued actions). The start state of a combat is `combat_start`
+(`rng_state`) and the per-player rows before it.
+
 ## Also fixed in v10
 
 - Treasure `outcome` rows: v0.114 added a third parameter to
@@ -257,7 +312,8 @@ this client is at the merchant, whenever that inventory changes, so `slot` on th
 
 ## Not recorded for the teammate
 
-- The combat action messages listed under `peer_msg`: the combat rows already record what
-  they do, for both players.
+- The combat action messages listed under `peer_msg` are not written as `peer_msg`: the
+  action stream (`action`, `hook_action`, `action_resume`, `choice`) records the same actions
+  for both players, from the action queue.
 - Whether this client sees the cards a teammate was offered as a card reward, or only the one
   they took (`RewardObtainedMessage`), is still to be checked in game.

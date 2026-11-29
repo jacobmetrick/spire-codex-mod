@@ -224,6 +224,16 @@ internal static class ReplayHooks
         attempted++; n += HookPatcher.PatchOn(harmony, runManager, "ExitCurrentRoom", me, nameof(RoomExiting), 0);
         attempted++; n += HookPatcher.PatchOn(harmony, runManager, "ResumePreviousRoom", me, nameof(RoomResuming), 0);
         attempted++; n += HookPatcher.PatchOn(harmony, runManager, "OnEnded", me, nameof(RunEnding), 1);
+
+        // v10 action stream: the game's own replay writer hears every queued action, resume,
+        // player choice and checksum (it keeps only those inside combat); these prefixes run
+        // before that filter, so the journal gets the whole run.
+        var replayWriter = HookPatcher.FindType("MegaCrit.Sts2.Core.Multiplayer.Replay.CombatReplayWriter");
+        attempted++; n += HookPatcher.PatchOn(harmony, replayWriter, "RecordGameAction", me, nameof(StreamGameAction), 1);
+        attempted++; n += HookPatcher.PatchOn(harmony, replayWriter, "RecordActionResume", me, nameof(StreamActionResume), 1);
+        attempted++; n += HookPatcher.PatchOn(harmony, replayWriter, "RecordPlayerChoice", me, nameof(StreamPlayerChoice), 3);
+        attempted++; n += HookPatcher.PatchOn(harmony, replayWriter, "RecordChecksum", me, nameof(StreamChecksum), 3);
+        attempted++; n += HookPatcher.PatchOn(harmony, replayWriter, "RecordInitialState", me, nameof(StreamIds), 1);
         attempted++; n += HookPatcher.PatchOn(harmony,
             HookPatcher.FindType("MegaCrit.Sts2.Core.Rooms.MapRoom"),
             "EnterInternal", me, nameof(MapRoomEntered), 2);
@@ -1134,6 +1144,177 @@ internal static class ReplayHooks
     }
 
     private static void CombatWonEvent(object room) => _combatWon = true;
+
+    // ---- v10 action stream (see docs/replay-journal-v10.md, "Action stream") ----
+
+    private static IEnumerable? StreamPlayers()
+        => Reflect.GetMember(Core.Sts2Access.LiveRunState, "Players") as IEnumerable;
+
+    // Written in co-op only, like every other v10 co-op row; a solo journal is unchanged.
+    private static bool StreamOn(IEnumerable? players)
+    {
+        if (players == null) return false;
+        var n = 0;
+        foreach (var _ in players) if (++n > 1) return true;
+        return false;
+    }
+
+    private static object? PlayerOfNetId(IEnumerable? players, ulong netId)
+    {
+        if (players == null) return null;
+        foreach (var p in players)
+        {
+            var id = Reflect.GetMember(p, "NetId");
+            try { if (id != null && Convert.ToUInt64(id) == netId) return p; }
+            catch { }
+        }
+        return null;
+    }
+
+    private static ReplayLine OwnedBy(ReplayLine line, IEnumerable? players, ulong netId)
+    {
+        var me = LocalPlayer.NetId;
+        return CoopRows.Owner(line, true, me is { } local ? local == netId : (bool?)null,
+                              CoopRows.SlotOfNetId(players, netId));
+    }
+
+    private static NetActionRows.Context StreamContext(IEnumerable? players) => new()
+    {
+        SlotOf = id => CoopRows.SlotOfNetId(players, id),
+        CombatCard = net =>
+        {
+            var card = Reflect.Call(net, "ToCardModelOrNull");
+            return card == null ? (null, null)
+                : (CardInstances.Of(card), Ids.Bare(Reflect.GetString(card, "Id")));
+        },
+        CardModel = card => (Reflect.GetMember(card, "IsMutable") is true ? CardInstances.Of(card) : (int?)null,
+                             Reflect.GetMember(card, "Id")?.ToString()),
+    };
+
+    private static long? UIntOf(object? target, string name)
+        => Reflect.GetMember(target, name) is uint u ? u : (long?)null;
+
+    private static void StreamGameAction(object __0)
+    {
+        try
+        {
+            var players = StreamPlayers();
+            if (!StreamOn(players) || __0 == null) return;
+            var owner = Reflect.GetMember(__0, "OwnerId") is ulong o ? o : (ulong?)null;
+            var actionType = Reflect.GetMember(__0, "ActionType")?.ToString();
+            var actionId = UIntOf(__0, "Id");
+
+            if (__0.GetType().Name == "GenericHookGameAction")
+            {
+                var hook = ReplayRecorder.Line("hook_action")
+                    ?.Set("action_id", actionId)
+                    .Set("hook_id", UIntOf(__0, "HookId"))
+                    .Set("action_type", actionType);
+                if (hook == null) return;
+                if (owner is { } ho) OwnedBy(hook, players, ho);
+                hook.Emit();
+                return;
+            }
+
+            if (ReplayRecorder.Line("action") is not { } line) return;
+            line.Set("action_id", actionId).Set("action_type", actionType);
+            if (owner is { } oo) OwnedBy(line, players, oo);
+            if (Reflect.GetMember(__0, "RecordableToReplay") is false)
+            {
+                line.SetFlag("recordable", false).Emit();
+                return;
+            }
+            var net = Reflect.Call(__0, "ToNetAction");
+            if (net == null) { line.Emit(); return; }
+            var ctx = StreamContext(players);
+            line.Set("net_action", NetActionRows.NetActionName(net))
+                .Set("args", NetActionRows.Fields(net, ctx));
+
+            // Journal names next to the game's: the card's handle and id, and the target as a
+            // creature cid or a player slot.
+            if (Reflect.GetMember(net, "card") is { } netCard
+                && NetActionRows.Value(netCard, ctx) is Dictionary<string, object?> card)
+            {
+                line.Set("c", card.TryGetValue("c", out var c) ? c : null)
+                    .Set("id", card.TryGetValue("id", out var id) ? id : null);
+            }
+            if (Reflect.GetMember(net, "targetId") is uint targetId && owner is { } to)
+            {
+                var creature = Reflect.GetMember(PlayerOfNetId(players, to), "Creature");
+                var target = Reflect.CallWith(Reflect.GetMember(creature, "CombatState"), "GetCreature", targetId);
+                if (target != null)
+                    line.Set("target_cid", CreatureSlots.Maybe(target)).WhoCreature("target", target);
+            }
+            line.Emit();
+        }
+        catch (Exception e) { ReplayRecorder.Fault(e); }
+    }
+
+    private static void StreamActionResume(uint __0)
+    {
+        try
+        {
+            if (!StreamOn(StreamPlayers())) return;
+            ReplayRecorder.Line("action_resume")?.Set("action_id", (long)__0).Emit();
+        }
+        catch (Exception e) { ReplayRecorder.Fault(e); }
+    }
+
+    private static void StreamPlayerChoice(object __0, uint __1, object __2)
+    {
+        try
+        {
+            var players = StreamPlayers();
+            if (!StreamOn(players)) return;
+            if (ReplayRecorder.Line("choice") is not { } line) return;
+            var result = __2 == null ? null : NetActionRows.Fields(__2, StreamContext(players));
+            line.Set("choice_id", (long)__1)
+                .Set("choice_type", result != null && result.TryGetValue("type", out var t) ? t : null)
+                .Set("result", result)
+                .Who(__0)
+                .Emit();
+        }
+        catch (Exception e) { ReplayRecorder.Fault(e); }
+    }
+
+    private static void StreamChecksum(object __0, string __1)
+    {
+        try
+        {
+            if (!StreamOn(StreamPlayers())) return;
+            ReplayRecorder.Line("checksum")
+                ?.Set("checksum_id", UIntOf(__0, "id"))
+                .Set("checksum", UIntOf(__0, "checksum"))
+                .Set("context", __1)
+                .Emit();
+        }
+        catch (Exception e) { ReplayRecorder.Fault(e); }
+    }
+
+    // The game's replay start point (RunManager calls RecordInitialState at each room entry):
+    // the id counters a replayer must fast-forward to before feeding the rows that follow.
+    private static void StreamIds(object __instance)
+    {
+        try
+        {
+            var players = StreamPlayers();
+            if (!StreamOn(players)) return;
+            var queues = Reflect.GetMember(__instance, "_actionQueueSet");
+            var sync = Reflect.GetMember(__instance, "_actionQueueSynchronizer");
+            var choices = Reflect.GetMember(__instance, "_playerChoiceSynchronizer");
+            var rewards = Reflect.GetMember(__instance, "_rewardsSetSynchronizer");
+            var checksums = Reflect.GetMember(__instance, "_checksumTracker");
+            var ctx = StreamContext(players);
+            ReplayRecorder.Line("replay_ids")
+                ?.Set("next_action_id", UIntOf(queues, "NextActionId"))
+                .Set("next_hook_id", UIntOf(sync, "NextHookId"))
+                .Set("next_checksum_id", UIntOf(checksums, "NextId"))
+                .Set("choice_ids", NetActionRows.Value(Reflect.GetMember(choices, "ChoiceIds"), ctx))
+                .Set("reward_ids", NetActionRows.Value(Reflect.Call(rewards, "GetNextRewardIds"), ctx))
+                .Emit();
+        }
+        catch (Exception e) { ReplayRecorder.Fault(e); }
+    }
 
     private static void RunEnding(object __instance, bool __0)
     {
