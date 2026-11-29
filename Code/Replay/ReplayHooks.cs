@@ -1530,7 +1530,10 @@ internal static class ReplayHooks
         {
             var dealerIsPlayer = Reflect.GetMember(__2, "IsPlayer") is true;
             var targetIsPlayer = Reflect.GetMember(__5, "IsPlayer") is true;
-            if (targetIsPlayer && Reflect.GetBool(__3, "WasTargetKilled")) PlayerDied = true;
+            // v10: in co-op only the local player's death ends this journal as a death; a teammate is
+            // revived and the run carries on.
+            if (targetIsPlayer && Reflect.GetBool(__3, "WasTargetKilled")
+                && (!LocalPlayer.IsCoop || LocalPlayer.IsLocalCreature(__5))) PlayerDied = true;
             if (targetIsPlayer && _hpLostInCombat is { } lost)
                 _hpLostInCombat = lost + Reflect.GetInt(__3, "UnblockedDamage", 0);
             var hit = ReplayRecorder.Line("hit");

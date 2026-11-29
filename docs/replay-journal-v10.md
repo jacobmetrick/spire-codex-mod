@@ -236,6 +236,9 @@ this client is at the merchant, whenever that inventory changes, so `slot` on th
   the first pick pushed it out and the second player's card read `source:"granted"`.
 - `end.final_players` after save and quit: written from the last in-run state; v10 first
   checked co-op after the game had already left the run and wrote none.
+- `end` after a teammate's death in co-op: any player's death set `terminal_reason: "death"`,
+  `is_game_over: true` and `hp: 0`, though a dead teammate is revived and the run carries on.
+  In co-op only the local player's death counts now. Single-player is unchanged.
 - Card reward `skip` outcomes in co-op: leaving a room skips every reward set nobody opened, and
   a teammate's skip runs on this machine too. Each wrote `outcome:"skip"` with `decision_id:0`
   and no `decision_type`, and a teammate's skip closed the local player's open card reward. A

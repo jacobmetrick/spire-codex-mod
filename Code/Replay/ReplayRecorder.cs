@@ -102,6 +102,7 @@ public static class ReplayRecorder
             _peerDecks.Clear();
             _peerDeckSigs.Clear();
             _peerShopSigs.Clear();
+            _localSlot = null;
             if (string.IsNullOrEmpty(seed)) return;
             _lastInRun = snapshot;
 
@@ -927,7 +928,7 @@ public static class ReplayRecorder
             .Set("max_hp", s.MaxHp)
             .Set("final_deck", (object?)_deckSnapshot ?? s.Deck.Select(d => d.Id).ToList())
             .Set("final_relics", s.Relics.Select(r => r.Id).ToList())
-            .SetFlag("victory", ReplayHooks.RunWon)
+            .Set("victory", ReplayHooks.RunWon ? true : (bool?)null)
             // The last in-run snapshot, not LocalPlayer.IsCoop: after save and quit the live state
             // has already left the run (one player or none) when this row is written.
             .Set("final_players", s.PlayerCount > 1 || LocalPlayer.IsCoop ? PlayerRows(PlayersAt.End) : null);
