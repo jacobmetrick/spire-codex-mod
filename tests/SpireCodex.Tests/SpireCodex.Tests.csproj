@@ -31,5 +31,6 @@
     <Compile Include="../../Code/Replay/CardCosts.cs" Link="Replay/CardCosts.cs" />
     <Compile Include="../../Code/Replay/CoopRows.cs" Link="Replay/CoopRows.cs" />
     <Compile Include="../../Code/Replay/NetActionRows.cs" Link="Replay/NetActionRows.cs" />
+    <Compile Include="../../Code/Core/DataDir.cs" Link="Core/DataDir.cs" />
   </ItemGroup>
 </Project>

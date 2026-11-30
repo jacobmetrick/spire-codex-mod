@@ -37,8 +37,7 @@ public static class ReplayRecorder
     private static readonly object Gate = new();
 
     public static string Dir { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "SpireCodex", "replays");
+        global::SpireCodex.Core.DataDir.Root, "replays");
 
     public static bool Active => _journal != null;
 
