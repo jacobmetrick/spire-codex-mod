@@ -1255,12 +1255,17 @@ internal static class ReplayHooks
         catch (Exception e) { ReplayRecorder.Fault(e); }
     }
 
-    private static void StreamActionResume(uint __0)
+    private static void StreamActionResume(object __instance, uint __0)
     {
         try
         {
             if (!StreamOn(StreamPlayers())) return;
-            ReplayRecorder.Line("action_resume")?.Set("action_id", (long)__0).Emit();
+            // The game raises ActionResumed just before it gives the resumed action a new id
+            // (ActionQueueSet.ResumeActionWithoutSynchronizing), so the queue's next id is that new id. It uses up
+            // one action id, which is why action ids skip one after each resume.
+            var next = Reflect.GetMember(Reflect.GetMember(__instance, "_actionQueueSet"), "NextActionId");
+            ReplayRecorder.Line("action_resume")?.Set("action_id", (long)__0)
+                .Set("new_action_id", next is uint n ? (object)(long)n : null).Emit();
         }
         catch (Exception e) { ReplayRecorder.Fault(e); }
     }
