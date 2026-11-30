@@ -51,7 +51,8 @@ New field `players` (co-op only), one entry per player in slot order:
   {"player_slot": 0, "mine": true,  "character": "DEFECT", "hp": 75, "max_hp": 75, "gold": 99,
    "starting_deck": [{"c": 1, "id": "STRIKE_DEFECT", "up": 0, "added_floor": 1}, ...],
    "starting_relics": ["CRACKED_CORE"], "relics": [{"id": "CRACKED_CORE"}],
-   "potions": [{"slot": 0}, {"slot": 1}, {"slot": 2}]},
+   "potions": [{"slot": 0}, {"slot": 1}, {"slot": 2}],
+   "unlock_state": {"unlocked_epochs": [...], "encounters_seen": [...], "number_of_runs": 12}},
   {"player_slot": 1, "mine": false, ...}
 ]
 ```
@@ -61,12 +62,19 @@ header's top-level `character`, `starting_deck`, `starting_relics`, `relics`, `p
 local player's. Card `c` ids are shared across players (one counter per journal), so a
 teammate's `c` values in later rows match the ones listed here.
 
+`unlock_state` is that player's own unlock state (`Player.UnlockState`), the same shape as the header's
+top-level `unlock_state`, which stays the local player's. Card offers (rewards, shops, Neow bundles such as Scroll
+Boxes) use the owning player's unlocks, and co-op players' unlocks differ: the game fills each from that
+player's own profile through the lobby and keeps it in the run save. A replay that gives every player the
+local player's unlocks can offer a teammate different cards (seen with the Fool, whose card pool depends on its
+epochs). Omitted for a player whose state cannot be read.
+
 ## `resume` and `end`
 
 - `resume` gets `players` (co-op only): one entry per player with `player_slot`, `mine`,
-  `character`, `hp`, `max_hp`, `gold`, `deck` (shape of a `deck` row's `cards`), `relics` and
-  `potions`: the state the run reloaded into, so a replay can resync the teammate after a
-  save-and-quit. The row's own top-level fields stay the local player's.
+  `character`, `hp`, `max_hp`, `gold`, `deck` (shape of a `deck` row's `cards`), `relics`,
+  `potions` and `unlock_state` (as in the header): the state the run reloaded into, so a replay
+  can resync the teammate after a save-and-quit. The row's own top-level fields stay the local player's.
 - `end` gets `final_players` (co-op only): `player_slot`, `mine`, `character`, `hp`, `max_hp`,
   `gold`, `final_deck`, `final_relics` (relic ids). When the run is already gone as the row is
   written (the player left it), it holds only the teammate's last `peer_deck` as `final_deck`,

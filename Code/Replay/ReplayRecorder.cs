@@ -267,8 +267,8 @@ public static class ReplayRecorder
     // v10, co-op only: every player in slot order (RunState.Players), so a replay can set up
     // the teammate as well as the local player. The top-level fields of the header, `resume`
     // and `end` rows stay the local player's, as before.
-    //   header `players`: starting_deck, starting_relics, relics, potions
-    //   resume `players`: deck, relics, potions (the state the run reloaded into)
+    //   header `players`: starting_deck, starting_relics, relics, potions, unlock_state
+    //   resume `players`: deck, relics, potions (the state the run reloaded into), unlock_state
     //   end `final_players`: final_deck, final_relics (ids), like the end row's own
     private static int? _localSlot;
 
@@ -308,12 +308,16 @@ public static class ReplayRecorder
                     .Set("gold", Reflect.GetMember(p, "Gold") as int?);
                 switch (at)
                 {
+                    // unlock_state: this player's own, not the local player's. Card offers use the
+                    // owning player's unlocks, which differ between co-op players.
                     case PlayersAt.Header:
                         row.Set("starting_deck", deck).Set("starting_relics", relicIds)
-                            .Set("relics", relics).Set("potions", PotionBelt(p));
+                            .Set("relics", relics).Set("potions", PotionBelt(p))
+                            .Set("unlock_state", UnlockStateRow.Read(p));
                         break;
                     case PlayersAt.Resume:
-                        row.Set("deck", deck).Set("relics", relics).Set("potions", PotionBelt(p));
+                        row.Set("deck", deck).Set("relics", relics).Set("potions", PotionBelt(p))
+                            .Set("unlock_state", UnlockStateRow.Read(p));
                         break;
                     default:
                         row.Set("final_deck", deck).Set("final_relics", relicIds);
