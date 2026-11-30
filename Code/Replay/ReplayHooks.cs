@@ -1301,9 +1301,27 @@ internal static class ReplayHooks
         catch (Exception e) { ReplayRecorder.Fault(e); }
     }
 
-    // The game's replay start point (RunManager calls RecordInitialState at each room entry):
+    // The game's replay start point (RunManager calls RecordInitialState at each map point entry):
     // the id counters a replayer must fast-forward to before feeding the rows that follow.
-    private static void StreamIds(object __instance)
+    private static void StreamIds(object __instance) => EmitIds(__instance, null);
+
+    /// <summary>
+    /// After a save is loaded the game's id counters start again (the next action is 0), but a host that loads a
+    /// co-op save goes straight into the saved room without RunManager.EnterMapPointInternal, so the game records no
+    /// start point. Called right after the journal's <c>resume</c> row, this writes the counters as they are then,
+    /// marked <c>at: "resume"</c>. A joiner gets another row when it enters the map point; the later one wins.
+    /// </summary>
+    internal static void StreamIdsAtResume()
+    {
+        try
+        {
+            var mgr = Reflect.GetStatic(HookPatcher.FindType("MegaCrit.Sts2.Core.Runs.RunManager"), "Instance");
+            if (Reflect.GetMember(mgr, "CombatReplayWriter") is { } writer) EmitIds(writer, "resume");
+        }
+        catch (Exception e) { ReplayRecorder.Fault(e); }
+    }
+
+    private static void EmitIds(object __instance, string? at)
     {
         try
         {
@@ -1321,6 +1339,7 @@ internal static class ReplayHooks
                 .Set("next_checksum_id", UIntOf(checksums, "NextId"))
                 .Set("choice_ids", NetActionRows.Value(Reflect.GetMember(choices, "ChoiceIds"), ctx))
                 .Set("reward_ids", NetActionRows.Value(Reflect.Call(rewards, "GetNextRewardIds"), ctx))
+                .Set("at", at)
                 .Emit();
         }
         catch (Exception e) { ReplayRecorder.Fault(e); }

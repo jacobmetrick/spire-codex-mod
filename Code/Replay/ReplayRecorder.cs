@@ -163,6 +163,8 @@ public static class ReplayRecorder
                     .Set("unlock_state", UnlockStateRow.Read(Core.Sts2Access.LivePlayer))
                     .Set("players", LocalPlayer.IsCoop ? PlayerRows(PlayersAt.Resume) : null)
                     .Emit();
+            // The game's id counters restart on load; write them, since a host's load records no start point.
+            if (journal.Resumed || reloads > 0) ReplayHooks.StreamIdsAtResume();
             if (journal.Resumed) EmitDeckRemap(journal);
             RefreshDeckIfChanged(snapshot);
             MainFile.Logger.Info($"replay: recording {Path.GetFileName(journal.Path)}");
