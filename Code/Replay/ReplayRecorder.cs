@@ -43,11 +43,94 @@ public static class ReplayRecorder
 
     public static string? CurrentPath => _journal?.Path;
 
+    // ---- Cairn Playback replays -------------------------------------------------------
+    //
+    // HoldsReplay: while Cairn Playback drives a run (PlaybackLink), its journal goes to
+    // replays/replaying/, not replays/, with header `replayed: true`, and competitive mode is not
+    // started for it. If the replay hands the run over (the player takes over), a `handed_off` row
+    // is written, the journal goes on as the player plays, and when it ends it moves into replays/:
+    // one journal of the whole branched run, replayable from its start, because every line before
+    // the hand-off was written from the live game exactly as for a played run. A replay that ends
+    // without a hand-off leaves nothing: its held journal is deleted. Neither kind is uploaded (the
+    // replayed run does not save, so it has no .run file for ReplayUploader to pair it with).
+    //
+    // Why not copy the replayed recording's lines into a new journal at the hand-off, as Cairn
+    // Recorder copies a tape's records: the journal's card `c` ids, decision ids and creature slots
+    // are bound to live objects by this mod's own counters, which a copied prefix would not set up,
+    // and a tape has no journal lines to copy at all.
+    private static string HeldDir => Path.Combine(Dir, "replaying");
+    private static bool _heldForReplay;
+    private static bool _handedOff;
+
+    public static bool HoldsReplay => _journal != null && _heldForReplay;
+
+    private static void OnHandedOff(string sourcePath, int lastRecord, string reason)
+    {
+        try
+        {
+            lock (Gate)
+            {
+                if (_journal == null || !_heldForReplay) return;
+                _handedOff = true;
+            }
+            Line("handed_off")
+                ?.Set("source", Path.GetFileName(sourcePath))
+                .Set("last_record", lastRecord)
+                .Set("reason", reason)
+                .Set("wall_clock", DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+                .Emit();
+            MainFile.Logger.Info($"replay: the replay handed the run over ({reason}); its journal is kept");
+        }
+        catch (Exception e)
+        {
+            MainFile.Logger.Info($"replay: hand-off failed: {e.Message}");
+        }
+    }
+
+    // After a held journal is closed: into replays/ when the run was handed over, else deleted.
+    private static void SettleHeld(string path, bool keep)
+    {
+        try
+        {
+            if (!keep)
+            {
+                File.Delete(path);
+                return;
+            }
+            var target = Path.Combine(Dir, Path.GetFileName(path));
+            for (var i = 2; File.Exists(target); i++)
+                target = Path.Combine(Dir, $"{Path.GetFileNameWithoutExtension(path)}_{i}.jsonl");
+            File.Move(path, target);
+            MainFile.Logger.Info($"replay: kept the handed-over run as {Path.GetFileName(target)}");
+        }
+        catch (Exception e)
+        {
+            MainFile.Logger.Info($"replay: could not settle held journal {Path.GetFileName(path)}: {e.Message}");
+        }
+    }
+
+    // Held journals left by a crash or a quit mid-replay: kept (and then recovered as interrupted)
+    // when they had been handed over, else deleted.
+    private static void SettleLeftoverHeld()
+    {
+        string[] files;
+        try { files = Directory.Exists(HeldDir) ? Directory.GetFiles(HeldDir, "*.jsonl") : Array.Empty<string>(); }
+        catch { return; }
+        foreach (var file in files)
+        {
+            bool handedOff;
+            try { handedOff = File.ReadAllText(file).Contains("\"t\":\"handed_off\"", StringComparison.Ordinal); }
+            catch { continue; }
+            SettleHeld(file, handedOff);
+        }
+    }
+
     public static void Start()
     {
         try
         {
             Directory.CreateDirectory(Dir);
+            SettleLeftoverHeld();
             RecoverAbandoned();
             ReplayUploader.PruneOld();
         }
@@ -128,21 +211,33 @@ public static class ReplayRecorder
                 if (startTime == 0) startTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             }
 
-            var journal = ReplayJournal.Open(Dir, runSeed, startTime);
+            // A Cairn Playback replay is journalled aside (HeldDir) and kept only if it hands the
+            // run over to the player; see HoldsReplay.
+            var replaying = PlaybackLink.IsReplaying(OnHandedOff);
+            var journal = ReplayJournal.Open(replaying ? HeldDir : Dir, runSeed, startTime);
             if (journal == null) return;
 
             CardInstances.ResumeFrom(journal.LastCardId);
             Interlocked.Exchange(ref _decisionId, journal.LastDecisionId);
             CreatureSlots.ResumeFrom(journal.LastCreatureId);
 
-            lock (Gate) _journal = journal;
+            lock (Gate)
+            {
+                _journal = journal;
+                _heldForReplay = replaying;
+                _handedOff = false;
+            }
             ResetFaults();
             var reloads = Reloads();
-            Competitive.BeginRun(journal.Path, journal.Resumed, snapshot.TotalFloor, reloads);
-            if (Competitive.On && Competitive.RunFlag is not ("late" or "gap"))
-                Api.CompetitiveStart.Send(runSeed, startTime, snapshot.Character, snapshot.GameMode,
-                    snapshot.Ascension, snapshot.PlayerCount, snapshot.Modifiers.Count);
-            WriteHeader(snapshot, runSeed, startTime);
+            if (!replaying)
+            {
+                Competitive.BeginRun(journal.Path, journal.Resumed, snapshot.TotalFloor, reloads);
+                if (Competitive.On && Competitive.RunFlag is not ("late" or "gap"))
+                    Api.CompetitiveStart.Send(runSeed, startTime, snapshot.Character, snapshot.GameMode,
+                        snapshot.Ascension, snapshot.PlayerCount, snapshot.Modifiers.Count);
+            }
+            else MainFile.Logger.Info("replay: Cairn Playback is replaying this run; journalling it aside, kept only if the player takes over");
+            WriteHeader(snapshot, runSeed, startTime, replaying);
 
             AttemptId = reloads;
             NoteFloor(snapshot.TotalFloor, snapshot.Act);
@@ -222,7 +317,7 @@ public static class ReplayRecorder
 
     public static string FloorKey => $"{(_act > 0 ? _act : 1)}.{(_floor >= 0 ? _floor : 0)}";
 
-    private static void WriteHeader(Snapshot s, string seed, long startTime)
+    private static void WriteHeader(Snapshot s, string seed, long startTime, bool replayed)
     {
         Line("header")
             ?.Set("replay_version", 10)
@@ -236,12 +331,14 @@ public static class ReplayRecorder
             .Set("starting_max_hp", s.MaxHp > 0 ? s.MaxHp : (int?)null)
             .Set("game_mode", s.GameMode?.ToLowerInvariant())
             .Set("modifiers", s.Modifiers)
+            .Set("modifier_props", ModifierPropsRow.Read(Reflect.GetMember(Core.Sts2Access.LiveRunState, "Modifiers")))
             .Set("mods", LoadedMods())
             .Set("harmony_owners", HarmonyOwners())
             .Set("full_console", FullConsole())
             .Set("start_time", startTime)
             .Set("platform_type", "steam")
             .Set("player_count", s.PlayerCount)
+            .Set("replayed", replayed ? true : (bool?)null)
             .Set("reloads", Reloads())
             .SetFlag("competitive", Competitive.On)
             .Set("competitive_flag", Competitive.On ? Competitive.RunFlag : null)
@@ -893,10 +990,13 @@ public static class ReplayRecorder
     private static void StopIfRunning(string reason)
     {
         ReplayJournal? journal;
+        bool held, keep;
         lock (Gate)
         {
             journal = _journal;
             _journal = null;
+            (held, keep) = (_heldForReplay, _handedOff);
+            _heldForReplay = _handedOff = false;
         }
         _seed = null;
         if (journal == null) return;
@@ -910,16 +1010,20 @@ public static class ReplayRecorder
         {
             await journal.CloseAsync(terminal).ConfigureAwait(false);
             journal.Dispose();
+            if (held) SettleHeld(journal.Path, keep);
         });
     }
 
     public static void Finish(Snapshot s, string reason)
     {
         ReplayJournal? journal;
+        bool held, keep;
         lock (Gate)
         {
             journal = _journal;
             _journal = null;
+            (held, keep) = (_heldForReplay, _handedOff);
+            _heldForReplay = _handedOff = false;
         }
         _seed = null;
         if (journal == null) return;
@@ -942,6 +1046,7 @@ public static class ReplayRecorder
         {
             await journal.CloseAsync(terminal).ConfigureAwait(false);
             journal.Dispose();
+            if (held) SettleHeld(journal.Path, keep);
         });
     }
 

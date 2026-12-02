@@ -15,8 +15,9 @@ for both players. v10 says whose each row is and stops dropping the teammate's r
 - Only fields and row kinds are **added**. No existing field changes name or meaning, with one
   co-op-only correction: a row's `decision_id` no longer points at the other player's
   decision (see "Decision links in co-op").
-- Every addition is written in co-op only (`player_count` > 1). A single-player journal is
-  what v9 wrote, apart from `"replay_version":10` and the rows restored
+- Every addition is written in co-op only (`player_count` > 1), except the header's
+  `modifier_props`, the `replayed` header flag and the `handed_off` row (below). A single-player
+  journal is what v9 wrote, apart from `"replay_version":10`, those three and the rows restored
   under "Also fixed in v10" (rows v9 meant to write but could not on v0.114).
 - spire-codex.com rejects a `replay_version` it does not know (400 `bad_header`); the client
   keeps the journal and retries, so the server needs 10 on its allowlist.
@@ -68,6 +69,51 @@ Boxes) use the owning player's unlocks, and co-op players' unlocks differ: the g
 player's own profile through the lobby and keeps it in the run save. A replay that gives every player the
 local player's unlocks can offer a teammate different cards (seen with the Fool, whose card pool depends on its
 epochs). Omitted for a player whose state cannot be read.
+
+### `modifier_props` (every run with a modifier that has settings)
+
+A list beside `modifiers`, same order and length: each entry is that modifier's saved settings in the
+shape the run save and the run-history file write as `modifiers[].props`, or `null` when it has none.
+Left out when no modifier has settings.
+
+```json
+"modifiers": ["SEALED_DECK", "CHARACTER_CARDS"],
+"modifier_props": [null, {"model_ids": [{"name": "CharacterModel", "value": "CHARACTER.REGENT"}]}]
+```
+
+Groups: `ints`, `bools`, `strings`, `int_arrays`, `model_ids` (model IDs as `CATEGORY.ENTRY`), each a list
+of `{name, value}` with the game's property names. Card and card-array properties are not written.
+
+Why: `modifiers` names a modifier, not its settings. A custom run's "character cards" modifier needs the
+character whose cards it adds (`CharacterCards.CharacterModel`; the game throws without it), and before
+this only the run-history file of the computer that played the run had it. Confirmed from the v0.114.0
+game code: `CharacterCards` is the only modifier with a saved setting. A list beside the ids rather than a
+map by id, because a custom run can hold one modifier twice with different settings. The values come from
+the game's own `ModifierModel.ToSerializable().Props`. Cairn Recorder writes the same settings in its tapes
+(spgn-spec E10). Not yet seen in a played run; covered by `ModifierPropsRowTests`.
+
+## Cairn Playback replays (every run)
+
+While Cairn Playback replays a recording (its `PlaybackStatus.IsReplaying`, read by reflection; without
+that mod nothing changes), the run is not one the player played:
+
+- Its journal goes to `replays\replaying\`, not `replays\`, with header `"replayed": true`, and competitive
+  mode is not started for it (no competitive start request).
+- If the replay hands the run to the player (Take over, or a replayed in-progress recording reaching its
+  resume point), a `handed_off` row is written: `source` (the replayed file's name), `last_record` (index of
+  the last record the replay performed, in Cairn Playback's record numbering), `reason`. The journal goes on
+  as the player plays. When the run ends, it moves into `replays\`: one journal of the whole branched run,
+  replayable from its start, because the lines before the hand-off were written from the live game as for
+  any run.
+- A replay that ends without a hand-off leaves no journal: the held one is deleted. Held journals found at
+  launch are kept if they had a `handed_off` row (then recovered as interrupted), else deleted.
+- Neither is uploaded: the replayed run does not save, so it has no `.run` file to pair with.
+
+Cairn Recorder does the same for tapes (spgn-spec E11) but copies the replayed tape's records into the
+branched tape at the hand-off. The journal cannot do that: its card `c` ids, decision ids and creature slots
+come from this mod's own counters bound to live objects, which copied lines would not set up, and a
+replayed `.spgn` tape has no journal lines to copy. So the journal records the replay itself and keeps it.
+Not yet seen in the game; `PlaybackLinkTests` cover the reflection link.
 
 ## `resume` and `end`
 
